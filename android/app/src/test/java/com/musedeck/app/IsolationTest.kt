@@ -1,0 +1,101 @@
+package com.musedeck.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class IsolationTest {
+
+    @Test
+    fun `deteksi SG dari nama dan endpoint`() {
+        assertEquals(
+            "Asia/Singapore" to "en-SG",
+            detectLocation("SG - Laksa", "sin-170.example.com:443")
+        )
+        assertEquals(
+            "Asia/Singapore" to "en-SG",
+            detectLocation("Singapore", null)
+        )
+    }
+
+    @Test
+    fun `auto selalu ikut profil terpilih termasuk direct`() {
+        val s = IsolationSettings()
+        val vpn = effectiveIsolation(s, true, "SG - Laksa", "sin-1.example.com:443")
+        assertEquals("Asia/Singapore", vpn.timeZone)
+        assertEquals("en-SG", vpn.language)
+        // VPN mati/Direct: pasangan timezone+bahasa tetap dari profil,
+        // timezone sistem tidak bocor (bug v0.3.0).
+        val direct = effectiveIsolation(s, false, "SG - Laksa", null)
+        assertEquals("Asia/Singapore", direct.timeZone)
+        assertEquals("en-SG", direct.language)
+        // Ganti profil negara lain ikut berubah walau VPN mati.
+        val tokyo = effectiveIsolation(s, false, "JP - Tokyo", null)
+        assertEquals("Asia/Tokyo", tokyo.timeZone)
+        assertEquals("ja-JP", tokyo.language)
+        // Belum ada profil sama sekali: Auto tetap tidak pernah
+        // menampilkan nilai sistem asli — netral UTC/en-US.
+        val noProfile = effectiveIsolation(s, false, null, null)
+        assertEquals("UTC", noProfile.timeZone)
+        assertEquals("en-US", noProfile.language)
+        // Profil ada tapi lokasi tak terdeteksi + Direct: UTC, bukan sistem.
+        val unknown = effectiveIsolation(s, false, "Profil saya", "vpn.example.org:51820")
+        assertEquals("UTC", unknown.timeZone)
+        assertEquals("en-US", unknown.language)
+    }
+
+    @Test
+    fun `auto vpn tak terdeteksi jatuh ke UTC bukan zona asli`() {
+        val eff = effectiveIsolation(IsolationSettings(), true, "Profil saya", "vpn.example.org:51820")
+        assertEquals("UTC", eff.timeZone)
+        assertEquals("en-US", eff.language)
+    }
+
+    @Test
+    fun `custom dan system dihormati, nilai rusak disanitasi`() {
+        val custom = IsolationSettings(
+            tzMode = IsolationMode.CUSTOM, tzCustom = "America/New_York",
+            langMode = IsolationMode.CUSTOM, langCustom = "en-US"
+        )
+        assertEquals("America/New_York", effectiveIsolation(custom, false, null, null).timeZone)
+        val system = IsolationSettings(
+            tzMode = IsolationMode.SYSTEM, langMode = IsolationMode.SYSTEM
+        )
+        assertNull(effectiveIsolation(system, true, "SG", null).timeZone)
+        assertEquals("UTC", sanitizeZone("'; alert(1); //"))
+        assertEquals("en-US", sanitizeLanguage("x';evil"))
+    }
+
+    @Test
+    fun `script memuat zona bahasa dan blokir geo webrtc`() {
+        val script = isolationScript(EffectiveIsolation("Asia/Singapore", "en-SG"))
+        assertTrue(script.contains("'Asia/Singapore'"))
+        assertTrue(script.contains("'en-SG'"))
+        assertTrue(script.contains("getCurrentPosition"))
+        assertTrue(script.contains("RTCPeerConnection"))
+        assertTrue(script.contains("getTimezoneOffset"))
+        // Mic/kamera: prompt (dialog native memutuskan), bukan denied
+        // palsu; geolocation tetap denied; RTC diblokir di host selain
+        // Muse walau mikrofon diizinkan (tidak ada IP leak lewat
+        // WebRTC), tapi host Muse boleh untuk pratinjau browser.
+        assertTrue(script.contains("'camera', 'microphone'"))
+        assertTrue(script.contains("state: 'prompt'"))
+        assertTrue(script.contains("'geolocation', 'notifications'"))
+        // Isolat Sosmed: WebRTC tidak diblokir total di host mana pun.
+        assertTrue(!script.contains("BlockedRTC"))
+        // VPN mati (default): tidak ada pemaksaan relay.
+        assertTrue(script.contains("if (false) {"))
+    }
+
+    @Test
+    fun `webrtc relay-only semua host saat vpn diinginkan`() {
+        val eff = effectiveIsolation(IsolationSettings(), true, "SG", null)
+        assertTrue(eff.webrtcRelayOnly)
+        val script = isolationScript(eff)
+        assertTrue(script.contains("if (true) {"))
+        assertTrue(script.contains("config.iceTransportPolicy = 'relay'"))
+        val direct = effectiveIsolation(IsolationSettings(), false, "SG", null)
+        assertTrue(!direct.webrtcRelayOnly)
+    }
+}
