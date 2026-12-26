@@ -21,7 +21,6 @@ val PRESET_SITES: List<PresetSite> = listOf(
     PresetSite("Threads", "https://www.threads.net"),
     PresetSite("YouTube", "https://www.youtube.com")
 )
-)
 
 /** Host tanpa awalan www. supaya www.instagram.com = instagram.com. */
 private fun bareHost(url: String): String =
